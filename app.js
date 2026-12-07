@@ -166,12 +166,35 @@ view.addEventListener('click', async e => {
     if (navigator.share) navigator.share({ text: verseText(v), url: location.href.split('#')[0] + `#/poem/${v.P.id}?v=${v.n}` }).catch(() => {});
     else { try { await navigator.clipboard.writeText(verseText(v)); toast('نُسخ للمشاركة'); } catch (err) {} }
   }
-  else if (act === 'speak') {
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(v.s + '، ' + v.a); u.lang = 'ar'; u.rate = .85;
-    speechSynthesis.speak(u);
-  }
+  else if (act === 'speak') speakVerse(v, el);
 });
+
+
+/* ========== الاستماع (نطق الجهاز) ========== */
+let arVoice = null;
+function pickVoice() {
+  const vs = speechSynthesis.getVoices();
+  arVoice = vs.find(x => /^ar[-_]SA/i.test(x.lang)) || vs.find(x => /^ar/i.test(x.lang)) || null;
+  return arVoice;
+}
+if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+function speakVerse(v, btn) {
+  if (!('speechSynthesis' in window)) return toast('المتصفح لا يدعم النطق');
+  if (speechSynthesis.speaking) { speechSynthesis.cancel(); btn.textContent = '🔊 استماع'; return; }
+  if (!arVoice) pickVoice();
+  if (!arVoice && speechSynthesis.getVoices().length) {
+    toast('لا يوجد صوت عربي في جهازك');
+    setTimeout(() => toast('ثبّته من: الإعدادات ← تحويل النص إلى كلام ← اللغة العربية'), 2000);
+  }
+  const u = new SpeechSynthesisUtterance(v.s + '. ' + v.a);
+  u.lang = arVoice ? arVoice.lang : 'ar-SA';
+  if (arVoice) u.voice = arVoice;
+  u.rate = .8;
+  u.onstart = () => { btn.textContent = '⏹ إيقاف'; };
+  u.onend = u.onerror = () => { btn.textContent = '🔊 استماع'; };
+  speechSynthesis.cancel();
+  setTimeout(() => { speechSynthesis.resume(); speechSynthesis.speak(u); }, 80);
+}
 
 /* ========== الصفحات ========== */
 function dailyVerse() {
