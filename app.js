@@ -131,7 +131,10 @@ function verseCard(v, o = {}) {
     <div class="v-num">${AR_NUM(v.n)}</div>
     <div class="v-text"><div class="h1">${highlight(v.s, terms)}</div><div class="h2">${highlight(v.a, terms)}</div></div>
   </div>
-  ${o.showPoem ? `<div class="v-meaning small"><a class="res-poem" href="#/poem/${P.id}?v=${v.n}">${esc(P.title)} · البيت ${AR_NUM(v.n)}${v.sec ? ' · ' + esc(v.sec.label) : ''}</a>${o.score != null ? ` <span class="score" title="درجة التشابه"><i style="width:${Math.round(o.score * 100)}%"></i></span>` : ''}</div>` : ''}
+  ${o.showPoem ? `<div class="v-meaning small"><a class="res-poem" href="#/poem/${P.id}?v=${v.n}">${esc(P.title)} · البيت ${AR_NUM(v.n)}${v.sec ? ' · ' + esc(v.sec.label) : ''}</a></div>` : ''}
+  ${o.match ? `<div class="v-meaning small match"><span class="score" title="درجة التقارب"><i style="width:${o.match.w}%"></i></span><span class="tier t${o.match.tier}">${['', 'تقارب ضعيف', 'تقارب متوسط', 'تقارب قوي'][o.match.tier]}</span><span class="match-badge">${o.match.kind}</span>
+    ${o.match.lex.length ? `<div>اللفظ المشترك: ${o.match.lex.map(w => '<b>' + esc(w) + '</b>').join('، ')}</div>` : ''}
+    ${o.match.sem.length ? `<div>المعنى المشترك: ${o.match.sem.map(n => '<span class="tag gold">' + esc(n) + '</span>').join(' ')}</div>` : ''}</div>` : ''}
   ${showM && v.m ? `<div class="v-meaning">${o.termsM ? highlight(v.m, o.termsM) : esc(v.m)}</div>` : ''}
   <div class="v-more">
     ${v.m && !showM ? `<div class="blk"><b>المعنى:</b>${esc(v.m)}</div>` : ''}
@@ -177,7 +180,15 @@ function pickVoice() {
   arVoice = vs.find(x => /^ar[-_]SA/i.test(x.lang)) || vs.find(x => /^ar/i.test(x.lang)) || null;
   return arVoice;
 }
-if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+let voicesReady = false;
+function checkVoices() {
+  const vs = speechSynthesis.getVoices();
+  if (!vs.length) return;
+  voicesReady = true; pickVoice();
+  document.body.classList.toggle('no-ar-voice', !arVoice);
+}
+if ('speechSynthesis' in window) { checkVoices(); speechSynthesis.addEventListener('voiceschanged', checkVoices); setTimeout(() => { checkVoices(); if (!voicesReady) { voicesReady = true; document.body.classList.add('no-ar-voice'); } }, 3000); }
+else document.body.classList.add('no-ar-voice');
 function speakVerse(v, btn) {
   if (!('speechSynthesis' in window)) return toast('المتصفح لا يدعم النطق');
   if (speechSynthesis.speaking) { speechSynthesis.cancel(); btn.textContent = '🔊 استماع'; return; }
@@ -360,7 +371,7 @@ function pageTheme(cat) {
 }
 
 /* ---------- المقارنة والأبيات المشابهة ---------- */
-const STOP = new Set(('من في على الي عن ما لا لم لن ان كان قد هل يا او ثم اذا اذ التي الذي هو هي له لها به بها منه منها فيه فيها عليه عليها كل بعد قبل حتي مع ذلك هذا هذه تلك وهو وهي ولا وما ومن وقد فلا فما بين اي غير عند انه انها لقد كما').split(' '));
+const STOP = new Set(('من في على إلى عن ما لا لم لن إن أن كان قد هل يا أو ثم إذا إذ التي الذي هو هي له لها به بها منه منها فيه فيها عليه عليها كل بعد قبل حتى مع ذلك هذا هذه تلك وهو وهي ولا وما ومن وقد فلا فما بين أي غير عند إنه إنها لقد كما ألا ليت أيها أيتها لعل كأن كأنما لكن بل إلا حين يوم').split(' ').map(w => norm(w)));
 const PRE = ['وبال', 'فبال', 'وكال', 'وال', 'فال', 'بال', 'كال', 'لل', 'ال', 'و', 'ف', 'ب', 'ك', 'ل'];
 const SUF = ['هما', 'كما', 'ها', 'هم', 'هن', 'كم', 'نا', 'ات', 'ون', 'ين', 'ان', 'ه', 'ي', 'ك'];
 function stem(w) {
@@ -385,7 +396,7 @@ function buildIndex() {
   for (const d of docs) { let n = 0; d.w = {}; for (const w in d.tf) { d.w[w] = d.tf[w] * idf(w); n += d.w[w] ** 2; } d.n = Math.sqrt(n) || 1; }
   return IDX = { docs, idf };
 }
-function similar(text, exclude) {
+function similar(text, exclude, limit = 20) {
   const { docs, idf } = buildIndex();
   const q = {}; for (const w of toks(text)) q[w] = (q[w] || 0) + idf(w);
   const qn = Math.sqrt(Object.values(q).reduce((a, b) => a + b * b, 0)) || 1;
@@ -400,28 +411,129 @@ function similar(text, exclude) {
     const sc = .78 * cos + .22 * Math.min(1, jac * 2.5);
     if (sc > .04) out.push({ v: d.v, sc });
   }
-  return out.sort((a, b) => b.sc - a.sc).slice(0, 20);
+  return out.sort((a, b) => b.sc - a.sc).slice(0, limit);
+}
+/* ---------- المقارنة بالمعنى ---------- */
+const CPRE = ['وبال', 'فبال', 'وكال', 'فكال', 'وال', 'فال', 'بال', 'كال', 'لل', 'ال', 'و', 'ف'];
+const CSUF = ['هما', 'كما', 'ها', 'هم', 'هن', 'كم', 'نا', 'ات', 'ون', 'ين', 'ان', 'ه', 'ي', 'ك'];
+function variants(w) {
+  const out = new Set([w]);
+  for (const p of CPRE) if (w.startsWith(p) && w.length - p.length >= 2) { out.add(w.slice(p.length)); break; }
+  for (const x of [...out]) for (const s of CSUF) if (x.endsWith(s) && x.length - s.length >= 3) { out.add(x.slice(0, -s.length)); break; }
+  return out;
+}
+let CIDX = null;
+function conceptIndex() {
+  if (CIDX) return CIDX;
+  const kw = DB.concepts.map(c => { const s = new Set(); for (const w of c.kw) for (const x of variants(norm(w))) s.add(x); return s; });
+  const cnt = DB.concepts.map(() => 0);
+  for (const v of ALL) { v.cm = new Map(); (v.c || []).forEach((i, k) => v.cm.set(i, .6 + .2 * Math.min(((v.ch || [])[k] || 1) - 1, 2))); for (const i of v.cw || []) if (!v.cm.has(i)) v.cm.set(i, .35); for (const [i] of v.cm) cnt[i]++; }
+  const idf = cnt.map(n => Math.log((ALL.length + 1) / (n + 1)) + 1);
+  return CIDX = { kw, idf };
+}
+/* المعاني التي يدل عليها نص، مع الألفاظ التي دلّت عليها */
+function conceptsOf(text) {
+  const { kw } = conceptIndex(); const hit = new Map();
+  for (const w of norm(text).split(' ')) {
+    if (w.length < 2) continue;
+    const vs = variants(w);
+    kw.forEach((set, i) => { for (const x of vs) if (set.has(x)) { if (!hit.has(i)) hit.set(i, new Set()); hit.get(i).add(w); break; } });
+  }
+  return hit;
+}
+function semantic(Q, exclude, lexText) {
+  const { idf } = conceptIndex();
+  const tot = [...Q.keys()].reduce((a, i) => a + idf[i] * Q.get(i), 0) || 1;
+  const lex = lexText ? new Map(similar(lexText, exclude, 200).map(x => [x.v, x.sc])) : new Map();
+  const out = [];
+  for (const v of ALL) {
+    if (v === exclude) continue;
+    let s = 0; const shared = [];
+    for (const [i, wq] of Q) {
+      const w = v.cm.get(i) || 0;
+      if (w) { s += w * wq * idf[i]; shared.push(i); }
+    }
+    if (!s) continue;
+    const sc = .82 * (s / tot) + .18 * Math.min(1, (lex.get(v) || 0) * 2);
+    out.push({ v, sc, shared });
+  }
+  return out.sort((a, b) => b.sc - a.sc).slice(0, 25);
+}
+/* ألفاظ البيت التي تدل على المعاني المشتركة، لتظليلها */
+function conceptTerms(v, shared) {
+  const { kw } = conceptIndex(); const terms = new Set();
+  for (const w of norm(v.s + ' ' + v.a).split(' ')) { const vs = variants(w); for (const i of shared) { if ([...vs].some(x => kw[i].has(x))) terms.add(w); } }
+  return [...terms];
 }
 function pageCompare(q, base) {
-  const txt = base ? base.s + ' ' + base.a + ' ' + (base.m || '') : (q.get('q') || '');
+  const mode = q.get('mode') || store.get('cmpMode', 'meaning');
+  const cid = q.get('c');
+  const txt = base ? '' : (q.get('q') || '');
   view.innerHTML = `
   <h1>${base ? 'أبيات مشابهة' : 'المقارنة'}</h1>
-  ${base ? `<p class="sub">الأبيات الأقرب إلى هذا البيت لفظًا ومعنًى في المعلقات العشر:</p>${verseCard(base, { showPoem: true, meanings: true })}`
-         : `<p class="sub">الصق بيتًا من أي قصيدة، أو اكتب فكرة بكلماتك (مثل: «طول الليل والهموم» أو «الكرم وإطعام الضيف»)، فتظهر الأبيات التي تقابلها في المعلقات مرتبةً بدرجة التشابه في اللفظ والمعنى.</p>
-  <textarea class="field" id="ct" placeholder="مثال: وليلٍ كموج البحر أرخى سدوله…">${esc(txt)}</textarea>
-  <div class="row" style="margin-top:.5rem"><button class="btn primary" id="go">قارن</button><span class="muted small">المقارنة تقريبية تعتمد على الألفاظ وجذورها ومعاني الأبيات في الشروح.</span></div>`}
+  ${base ? `<p class="sub">الأبيات الأقرب إلى هذا البيت في المعلقات العشر:</p>${verseCard(base, { showPoem: true, meanings: true })}`
+         : `<p class="sub">الصق بيتًا من أي قصيدة، أو اكتب فكرة بكلماتك (مثل: «ألا ليت الشباب يعود يومًا» أو «الكرم وإطعام الضيف»)، فتظهر الأبيات التي تقابلها في المعلقات.</p>
+  <textarea class="field" id="ct" placeholder="مثال: ألا ليت الشباب يعود يومًا…">${esc(txt)}</textarea>`}
+  <div class="row" style="margin-top:.5rem">
+    <div class="seg"><button data-mode="meaning" class="${mode === 'meaning' ? 'on' : ''}">بالمعنى</button><button data-mode="word" class="${mode === 'word' ? 'on' : ''}">باللفظ</button></div>
+    ${base ? '' : '<button class="btn primary" id="go">قارن</button>'}
+  </div>
+  <p class="muted small" id="hint"></p>
+  ${base ? '' : `<details class="cdet"${cid ? ' open' : ''}><summary>أو اختر معنى من القائمة</summary><div class="row" style="margin-top:.4rem">${DB.concepts.map(c => `<a class="chip${cid === c.id ? ' on' : ''}" href="#/compare?c=${c.id}">${esc(c.name)}</a>`).join('')}</div></details>`}
   <div class="results-info" id="info"></div><div id="res"></div>`;
-  const run = t => {
-    if (!t.trim()) { $('#res').innerHTML = ''; $('#info').textContent = ''; return; }
-    const r = similar(t, base);
-    const qw = [...new Set(norm(t).split(' ').filter(w => w.length > 2 && !STOP.has(w)))];
-    $('#info').textContent = r.length ? 'أقرب الأبيات:' : '';
-    $('#res').innerHTML = r.length ? r.map(x => verseCard(x.v, { showPoem: true, meanings: true, score: Math.min(1, x.sc * 1.6), terms: qw })).join('')
-      : '<div class="empty">لم أجد ما يقابل هذا النص. جرّب ألفاظًا أخرى أو صياغة أوضح للفكرة.</div>';
-    if (!base) history.replaceState(null, '', '#/compare?q=' + encodeURIComponent(t));
+  const CN = i => DB.concepts[i].name;
+  /* سبب التطابق ودرجته لكل نتيجة */
+  const qWordsOf = t => [...new Set(norm(t).split(' ').filter(w => w.length > 2 && !STOP.has(w)))];
+  const explain = (list, ctx) => {
+    const qv = ctx.text ? qWordsOf(ctx.text).map(w => ({ w, vs: variants(w) })) : [];
+    const qc = ctx.Q || new Map();
+    conceptIndex();
+    return list.map(x => {
+      const lexQ = new Set(), lexV = new Set();
+      for (const vw of norm(x.v.s + ' ' + x.v.a).split(' ')) {
+        if (vw.length < 3 || STOP.has(vw)) continue;
+        const vv = variants(vw);
+        for (const q of qv) if ([...q.vs].some(a => vv.has(a))) { lexQ.add(q.w); lexV.add(vw); }
+      }
+      const shared = x.shared || [...qc.keys()].filter(i => (x.v.cm.get(i) || 0) >= .6 && qc.get(i) >= .6);
+      const L = lexQ.size > 0, S = shared.length > 0;
+      const kind = L && S ? 'تطابق لفظي + شبيه بالمعنى' : L ? 'تطابق لفظي' : S ? 'شبيه بالمعنى' : 'تقارب عام';
+      const base = ctx.mode === 'word' ? x.sc * 1.6 : x.sc;
+      let tier = base >= .72 ? 3 : base >= .45 ? 2 : 1;
+      if (L && S) tier = Math.max(tier, lexQ.size >= 2 ? 3 : 2);
+      const rank = x.sc + (L && S ? .2 : 0) + (ctx.mode === 'meaning' && L ? .05 : 0) + (ctx.mode === 'word' && S ? .05 : 0);
+      return { ...x, rank, terms: [...lexV, ...conceptTerms(x.v, shared)],
+        match: { tier, w: [0, 34, 64, 94][tier], kind, lex: [...lexQ], sem: shared.map(CN) } };
+    }).sort((a, b) => b.rank - a.rank);
   };
-  if (!base) $('#go').onclick = () => run($('#ct').value);
-  run(txt);
+  const show = (list, ctx, note) => {
+    const ex = explain(list, ctx);
+    $('#info').innerHTML = note || (ex.length ? 'أقرب الأبيات:' : '');
+    $('#res').innerHTML = ex.length ? ex.map(x => verseCard(x.v, { showPoem: true, meanings: true, terms: x.terms, match: x.match })).join('')
+      : '<div class="empty">لم أجد ما يقابل هذا النص. جرّب ألفاظًا أخرى، أو اختر معنى من القائمة.</div>';
+  };
+  const run = () => {
+    const m = view.querySelector('.seg .on').dataset.mode; store.set('cmpMode', m);
+    $('#hint').textContent = m === 'meaning'
+      ? 'بالمعنى: يتعرّف البرنامج على المعاني في النص (كالشيب، والموت، والكرم، والليل) ويعرض الأبيات التي تتناولها ولو اختلفت ألفاظها.'
+      : 'باللفظ: يعرض الأبيات التي تشترك مع النص في الألفاظ وجذورها.';
+    if (cid && !base) {
+      const i = DB.concepts.findIndex(c => c.id === cid); if (i < 0) return;
+      return show(semantic(new Map([[i, 1]]), null, null), { mode: 'meaning', Q: new Map([[i, 1]]) }, `أبيات في معنى <b>${esc(CN(i))}</b>:`);
+    }
+    const t = base ? base.s + ' ' + base.a + ' ' + (base.m || '') : $('#ct').value;
+    if (!t.trim()) { $('#res').innerHTML = ''; $('#info').textContent = ''; return; }
+    if (!base) history.replaceState(null, '', '#/compare?q=' + encodeURIComponent(t));
+    const Qt = base ? (conceptIndex(), new Map(base.cm)) : new Map([...conceptsOf(t).keys()].map(i => [i, 1]));
+    if (m === 'word') return show(similar(t, base), { mode: 'word', text: base ? base.s + ' ' + base.a : t, Q: Qt });
+    const Q = Qt;
+    if (!Q.size) return show(similar(t, base), { mode: 'word', text: t, Q }, 'لم أتعرّف على معنى محدد في النص، فهذه أقرب الأبيات لفظًا. يمكنك أيضًا اختيار معنى من القائمة.');
+    const note = `المعاني التي تعرّفت عليها: ${[...Q.keys()].filter(i => Q.get(i) >= .6).map(i => '<span class="tag gold">' + esc(CN(i)) + '</span>').join(' ')}`;
+    show(semantic(Q, base, t), { mode: 'meaning', text: base ? base.s + ' ' + base.a : t, Q }, note);
+  };
+  view.querySelectorAll('.seg button').forEach(b => b.onclick = () => { view.querySelectorAll('.seg button').forEach(x => x.classList.toggle('on', x === b)); if (cid && !base) location.hash = '#/compare'; else run(); });
+  if (!base) { $('#go').onclick = () => { if (cid) { location.hash = '#/compare?q=' + encodeURIComponent($('#ct').value); } else run(); }; }
+  run();
 }
 
 /* ---------- المزيد ---------- */
@@ -458,6 +570,8 @@ function pageSettings() {
     <div class="set-row"><span>الوضع الليلي</span><input type="checkbox" id="sTh" ${settings.theme === 'dark' ? 'checked' : ''}></div>
     <div class="set-row"><span>إظهار التشكيل</span><input type="checkbox" id="sTa" ${settings.tash ? 'checked' : ''}></div>
     <div class="set-row"><span>إظهار المعاني تحت الأبيات</span><input type="checkbox" id="sMe" ${settings.meanings ? 'checked' : ''}></div>
+    <div class="set-row"><span>الاستماع إلى الأبيات</span><span class="small muted">${!('speechSynthesis' in window) ? 'غير مدعوم في هذا المتصفح' : !voicesReady ? 'جارٍ التحقق من أصوات الجهاز…' : arVoice ? 'متاح (' + esc(arVoice.name) + ')' : 'لا يوجد صوت عربي في جهازك'}</span></div>
+    ${'speechSynthesis' in window && voicesReady && !arVoice ? '<p class="small muted">أُخفي زر الاستماع لأن جهازك ليس فيه صوت عربي. لتثبيته في أندرويد: الإعدادات ← الإدارة العامة (أو النظام) ← تحويل النص إلى كلام ← محرك Google ← تثبيت بيانات الصوت ← العربية. ثم أعد فتح البرنامج.</p>' : ''}
     <div class="set-row"><span>حجم خط الأبيات</span><input type="range" id="sSz" min="1.1" max="2.2" step=".05" value="${settings.size}"></div>
     <div class="verse" style="margin-top:1rem"><div class="v-main"><div class="v-num">١</div><div class="v-text"><div class="h1">${T(ALL[0].s)}</div><div class="h2">${T(ALL[0].a)}</div></div></div></div>
   </div>`;
@@ -712,6 +826,11 @@ function route() {
   if (!keepScroll && !q.get('v') && !q.get('m')) window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', route);
+/* زر الرئيسية في أعلى كل شاشة غير الرئيسية */
+new MutationObserver(() => {
+  const home = !location.hash || location.hash === '#' || location.hash === '#/';
+  if (!home && !view.querySelector(':scope > .homebar')) view.insertAdjacentHTML('afterbegin', '<div class="homebar"><a class="btn sm" href="#/">⌂ الرئيسية</a></div>');
+}).observe(view, { childList: true });
 
 load().then(route).catch(err => {
   view.innerHTML = `<div class="empty">تعذّر تحميل البيانات.<br><span class="small">${esc(err.message)}</span><br><span class="small">إن فتحت الملف مباشرة من الجهاز فشغّله عبر خادم (مثل GitHub Pages أو خادم Acode).</span></div>`;
